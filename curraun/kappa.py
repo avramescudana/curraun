@@ -1,4 +1,4 @@
-from curraun.numba_target import myjit, use_cuda, my_parallel_loop, my_cuda_sum, mycudajit
+from curraun.numba_target import myjit, use_cuda, use_mlx, my_parallel_loop, my_cuda_sum, mycudajit, mynonparjit
 import numpy as np
 import curraun.lattice as l
 import curraun.su as su
@@ -53,6 +53,15 @@ class TransportedForce:
         self.d_p_perp_mean = cuda.to_device(self.p_perp_mean)
 
     def copy_to_host(self):
+        if use_mlx:
+            # pull the GPU results into the numpy arrays
+            if getattr(self, 'mfi', None) is not None:
+                n = self.n
+                self.f[...] = np.array(self.mf).reshape(self.f.shape)
+                self.fi[...] = np.array(self.mfi).reshape(self.fi.shape)
+                pp = np.array(self.mpp).reshape(n ** 2, 3)
+                self.p_perp_x[:], self.p_perp_y[:], self.p_perp_z[:] = pp[:, 0], pp[:, 1], pp[:, 2]
+            return
         self.d_f.copy_to_host(self.f)
         self.d_fi.copy_to_host(self.fi)
         self.d_p_perp_x.copy_to_host(self.p_perp_x)
@@ -66,7 +75,21 @@ class TransportedForce:
     def copy_mean_to_host(self, stream=None):
         self.d_p_perp_mean.copy_to_host(self.p_perp_mean, stream)
 
+    def compute_mlx(self):
+        """GPU (MLX) version; the force, its integral and the momenta stay on the GPU (see copy_to_host)."""
+        import mlx.core as mx
+        from curraun.core import get_mlx
+        import curraun.mlx_ops as ops
+        tint = round(self.s.t / self.s.dt)
+        if tint % self.dtstep == 0 and tint >= 1:
+            self.mf = ops.kappa_f(get_mlx(self.s))
+            self.mfi = self.mf if getattr(self, 'mfi', None) is None else self.mfi + self.mf
+            self.mpp = ops.p_perp(self.mfi)
+            self.p_perp_mean[:] = np.array(mx.mean(self.mpp, axis=(0, 1)))
+
     def compute(self, stream=None):
+        if use_mlx:
+            return self.compute_mlx()
         tint = round(self.s.t / self.s.dt)
         if tint % self.dtstep == 0 and tint >= 1:
             # compute un-transported f (temporal gauge does not need any transport)
@@ -102,7 +125,7 @@ def compute_f(s, f, stream):
 
     my_parallel_loop(compute_f_kernel, n * n, n, u0, peta1, peta0, pt1, pt0, f, tau, stream=stream)
 
-@myjit
+@mynonparjit
 def compute_f_kernel(xi, n, u0, peta1, peta0, pt1, pt0, f, tau):
     #### F_X & F_Y
 
@@ -139,7 +162,7 @@ def compute_f_kernel(xi, n, u0, peta1, peta0, pt1, pt0, f, tau):
 def integrate_f(f, fi, n, dt, stream):
     my_parallel_loop(integrate_f_kernel, n * n, f, fi, dt, stream=stream)
 
-@myjit
+@mynonparjit
 def integrate_f_kernel(xi, f, fi, dt):
     for d in range(3):
         bfi = l.add_mul(fi[xi, d], f[xi, d], dt)
@@ -150,7 +173,7 @@ def compute_p_perp(fi, p_perp_x, p_perp_y, p_perp_z, n, stream):
     my_parallel_loop(compute_p_perp_kernel, n * n, fi, p_perp_x, p_perp_y, p_perp_z, stream=stream)
 
 
-@myjit
+@mynonparjit
 def compute_p_perp_kernel(xi, fi, p_perp_x, p_perp_y, p_perp_z):
     #p_perp[xi] = 0
     p_perp_x[xi] = su.sq(fi[xi, 0])

@@ -4,7 +4,7 @@
     e.g. MUSIC.
 """
 
-from curraun.numba_target import myjit, prange, my_parallel_loop, use_cuda
+from curraun.numba_target import myjit, prange, my_parallel_loop, use_cuda, use_mlx, mynonparjit
 from numba import jit
 import numpy as np
 import curraun.lattice as l
@@ -38,6 +38,12 @@ class EnergyMomentumTensor:
         self.t_munu /= self.s.g ** 2
 
     def compute(self):
+        if use_mlx:
+            from curraun.core import get_mlx
+            import curraun.mlx_ops as ops
+            self.t_munu[...] = np.array(ops.tmunu(get_mlx(self.s)))
+            return
+
         # compute contributions in 2d
         u0 = self.s.d_u0
 
@@ -56,7 +62,7 @@ class EnergyMomentumTensor:
 
 
 # kernels
-@myjit
+@mynonparjit
 def tmunu_kernel(xi, n, u0, aeta0, peta1, peta0, pt1, pt0, tau, t_munu):
     # Compute correctly averaged field strength components
     # Electric components: spatial and temporal (for Ex, Ey) and temporal (Ez)
@@ -156,7 +162,7 @@ def tmunu_kernel(xi, n, u0, aeta0, peta1, peta0, pt1, pt0, tau, t_munu):
     t_munu[xi, 9] = 2 * ( - dot(Ey, Ez) - dot(By, Bz)) * tau
 
 
-@myjit
+@mynonparjit
 def dot(a0, a1):
     return su.tr(su.mul(a0, su.dagger(a1))).real
 

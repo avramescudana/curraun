@@ -1,5 +1,5 @@
 """
-Switch between CPU Numba version and CUDA version.
+Switch between CPU Numba version, CUDA version and MLX (Apple GPU) version.
 """
 import os
 import math
@@ -12,6 +12,16 @@ import math
 #     print("Current numba version: {}".format(numba.__version__))
 
 target = os.environ.get('MY_NUMBA_TARGET', 'numba').lower()
+
+# 'mlx': time evolution, energy density and the observables run on the Apple GPU (SU(2) and SU(3), float32,
+# see mlx_su2.py, mlx_su3.py and mlx_ops.py).
+# Everything else (initial conditions, other observables) runs on the CPU with Numba.
+use_mlx = (target == 'mlx')
+if use_mlx:
+    if os.environ.get('GAUGE_GROUP', 'su2').lower() not in ('su2', 'su3'):
+        raise NotImplementedError('MY_NUMBA_TARGET="mlx" supports GAUGE_GROUP="su2" and "su3".')
+    target = 'numba'
+
 try:
     import numba
 except ModuleNotFoundError:
@@ -46,7 +56,7 @@ elif target == 'numba':
     use_cuda = False
     use_python = False
     use_numba = True
-    print("Using Numba")
+    print("Using Numba" + (" + MLX (Apple GPU)" if use_mlx else ""))
 else:
     print("Unknown Numba target device: " + target)
     exit()

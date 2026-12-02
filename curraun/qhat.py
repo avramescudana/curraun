@@ -1,4 +1,4 @@
-from curraun.numba_target import myjit, prange, my_parallel_loop, use_cuda
+from curraun.numba_target import myjit, prange, my_parallel_loop, use_cuda, use_mlx, mynonparjit
 import numpy as np
 import curraun.lattice as l
 import curraun.su as su
@@ -61,6 +61,17 @@ class TransportedForce:
         self.d_p_perp_mean = cuda.to_device(self.p_perp_mean)
 
     def copy_to_host(self):
+        if use_mlx:
+            # pull the GPU results into the numpy arrays
+            n = self.n
+            if getattr(self, 'mv', None) is not None:
+                self.v[...] = np.array(self.mv).reshape(self.v.shape)
+            if getattr(self, 'mfi', None) is not None:
+                self.f[...] = np.array(self.mf).reshape(self.f.shape)
+                self.fi[...] = np.array(self.mfi).reshape(self.fi.shape)
+                pp = np.array(self.mpp).reshape(n ** 2, 3)
+                self.p_perp_x[:], self.p_perp_y[:], self.p_perp_z[:] = pp[:, 0], pp[:, 1], pp[:, 2]
+            return
         self.d_v.copy_to_host(self.v)
         self.d_f.copy_to_host(self.f)
         self.d_fi.copy_to_host(self.fi)
@@ -75,7 +86,29 @@ class TransportedForce:
     def copy_mean_to_host(self, stream=None):
         self.d_p_perp_mean.copy_to_host(self.p_perp_mean, stream)
 
+    def compute_mlx(self):
+        """GPU (MLX) version; the Wilson line, force and momenta stay on the GPU (see copy_to_host)."""
+        import mlx.core as mx
+        from curraun.core import get_mlx
+        import curraun.mlx_ops as ops
+        n = self.n
+        if getattr(self, 'mv', None) is None:
+            self.mv = ops.unit((n, n))
+        m = get_mlx(self.s)
+        tint = round(self.s.t / self.s.dt)
+        t = round(self.s.t - 10E-8)
+        if tint % self.dtstep == 0 and tint >= 1:
+            self.mf = ops.qhat_apply_v(ops.qhat_f(m, t), self.mv)
+            self.mfi = self.mf if getattr(self, 'mfi', None) is None else self.mfi + self.mf
+            self.mpp = ops.p_perp(self.mfi)
+            self.p_perp_mean[:] = np.array(mx.mean(self.mpp, axis=(0, 1)))
+
+        if tint % self.dtstep == self.dtstep / 2:
+            self.mv = ops.qhat_update_v(m, self.mv, t)
+
     def compute(self,stream=None):
+        if use_mlx:
+            return self.compute_mlx()
         tint = round(self.s.t / self.s.dt)
         if tint % self.dtstep == 0 and tint >= 1:
             # compute un-transported f
@@ -99,7 +132,7 @@ class TransportedForce:
 
 
 
-@myjit
+@mynonparjit
 def reset_wilsonfield(x, wilsonfield):
     su.store(wilsonfield[x], su.unit())
 
@@ -116,7 +149,7 @@ def update_v(s, v, t, stream):
 
     my_parallel_loop(update_v_kernel, n * n, u, v, t, n, stream=stream)
 
-@myjit
+@mynonparjit
 def update_v_kernel(xi, u, v, t, n):
     xs = l.shift(xi, 0, t, n)
 
@@ -150,7 +183,7 @@ def compute_f(s, f, t, stream):
     my_parallel_loop(compute_f_kernel, n * n, n, u0, aeta0, aeta1, peta1, peta0, pt1, pt0, f, t, tau,
                      stream=stream)
 
-@myjit
+@mynonparjit
 def compute_f_kernel(xi, n, u0, aeta0, aeta1, peta1, peta0, pt1, pt0, f, t, tau):
 
     # f_1 = E_1 (index 0)
@@ -231,7 +264,7 @@ def apply_v(f, v, n, stream):
     my_parallel_loop(apply_v_kernel, n * n, f, v, n, stream=stream)
 
 
-@myjit
+@mynonparjit
 def apply_v_kernel(xi, f, v, n):
     for d in range(3):
         b1 = l.act(v[xi], f[xi, d])
