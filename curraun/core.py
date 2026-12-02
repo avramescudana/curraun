@@ -1,7 +1,9 @@
 import numpy as np
-from curraun.numba_target import use_cuda
+from curraun.numba_target import use_cuda, use_mlx
 if use_cuda:
     import numba.cuda as cuda
+if use_mlx:
+    from curraun.mlx_su2 import SimulationMLX
 import curraun.leapfrog as leapfrog
 import curraun.leapfrog_cuda as leapfrog_cuda
 import curraun.su as su
@@ -92,6 +94,12 @@ class Simulation:
         self.d_peta0 = cuda.to_device(self.peta0)
 
     def copy_to_host(self):
+        if use_mlx:
+            # with the MLX target the evolved fields live on the GPU: pull them into the numpy arrays
+            # (needed before using CPU-only observables such as tmunu, kappa or correlators)
+            if getattr(self, 'mlx', None) is not None:
+                self.mlx.copy_to_host(self)
+            return
         self.d_u0.copy_to_host(self.u0)
         self.d_u1.copy_to_host(self.u1)
         self.d_pt1.copy_to_host(self.pt1)
@@ -102,7 +110,19 @@ class Simulation:
         self.d_peta0.copy_to_host(self.peta0)
 
 
+def get_mlx(s):
+    """GPU (MLX) copy of the simulation, created from the CPU fields on first use (after initial.init)."""
+    if getattr(s, 'mlx', None) is None:
+        s.mlx = SimulationMLX(s)
+    return s.mlx
+
+
 def evolve_leapfrog(s, stream=None):
+    if use_mlx:
+        m = get_mlx(s)
+        m.evolve()
+        s.t = m.t
+        return
     s.swap()
     s.t += s.dt
     leapfrog.evolve(s, stream)

@@ -1,4 +1,4 @@
-from curraun.numba_target import myjit, my_parallel_loop, use_cuda
+from curraun.numba_target import myjit, my_parallel_loop, use_cuda, use_mlx, mynonparjit
 import numpy as np
 import curraun.lattice as l
 import curraun.su as su
@@ -88,6 +88,15 @@ class Correlators:
 
     def compute(self, mode):
         s = self.s
+
+        if use_mlx:
+            from curraun.core import get_mlx
+            import curraun.mlx_ops as ops
+            if mode not in ('Ez', 'Bz'):
+                print("Correlators: mode '{}' is not implemented.".format(mode))
+                return self.corr
+            self.corr[:] = ops.correlator(get_mlx(s), mode)
+            return self.corr
 
         self.corr[:] = 0.0
         if use_cuda:
@@ -252,6 +261,10 @@ def compute_Bi_correlation_kernel(xi, n, u0, aeta0, tau, corr, i):
 
 
 def wilson_correlator(v, n):
+    if use_mlx:
+        import curraun.mlx_ops as ops
+        return ops.wilson_correlator(v, n).reshape(n, n)
+
     v_corr = np.zeros(n ** 2, dtype=su.GROUP_TYPE_REAL)
 
     d_v_corr = v_corr
@@ -286,7 +299,7 @@ def wilson_correlator_cuda_kernel(xi, n, v, v_corr):
         correlation_adj = correlation_fund.real ** 2 + correlation_fund.imag ** 2 - 1.0
         cuda.atomic.add(v_corr, ri, correlation_adj)
 
-@myjit
+@mynonparjit
 def wilson_correlator_kernel(xi, n, v, v_corr):
     vx = v[xi]
     x = l.get_point(xi, n)

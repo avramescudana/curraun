@@ -4,7 +4,7 @@
     e.g. MUSIC.
 """
 
-from curraun.numba_target import myjit, prange, my_parallel_loop, use_cuda
+from curraun.numba_target import myjit, prange, my_parallel_loop, use_cuda, use_mlx, mynonparjit
 from numba import jit
 import numpy as np
 import curraun.lattice as l
@@ -38,6 +38,12 @@ class EnergyMomentumTensor:
         self.t_munu /= self.s.g ** 2
 
     def compute(self):
+        if use_mlx:
+            from curraun.core import get_mlx
+            import curraun.mlx_ops as ops
+            self.t_munu[...] = np.array(ops.tmunu(get_mlx(self.s)))
+            return
+
         # compute contributions in 2d
         u0 = self.s.d_u0
 
@@ -56,8 +62,18 @@ class EnergyMomentumTensor:
 
 
 # kernels
-@myjit
+@mynonparjit
 def tmunu_kernel(xi, n, u0, aeta0, peta1, peta0, pt1, pt0, tau, t_munu):
+    Ex, Ey, Ez, Bx, By, Bz = field_strengths(xi, n, u0, aeta0, peta1, peta0, pt1, pt0, tau)
+    write_tmunu(xi, Ex, Ey, Ez, Bx, By, Bz, tau, t_munu)
+
+
+@mynonparjit
+def field_strengths(xi, n, u0, aeta0, peta1, peta0, pt1, pt0, tau):
+    """
+    Color electric and magnetic fields (algebra elements, in the color frame of the site xi) such that
+    T^{tau tau}(xi) = sum_i dot(F_i, F_i), F = (Ex, Ey, Ez, Bx, By, Bz). Also used by curraun.eec.
+    """
     # Compute correctly averaged field strength components
     # Electric components: spatial and temporal (for Ex, Ey) and temporal (Ez)
     # Magnetic components: only spatial averaging (one direction for Bx, By, two for Bz)
@@ -114,6 +130,11 @@ def tmunu_kernel(xi, n, u0, aeta0, peta1, peta0, pt1, pt0, tau, t_munu):
     b2 = su.ah(b1)
     Bz = l.add_mul(bf1, b2, +0.25)
 
+    return Ex, Ey, Ez, Bx, By, Bz
+
+
+@mynonparjit
+def write_tmunu(xi, Ex, Ey, Ez, Bx, By, Bz, tau, t_munu):
     # 0-3: Diagonal components
     eEx = dot(Ex, Ex)
     eEy = dot(Ey, Ey)
@@ -156,7 +177,7 @@ def tmunu_kernel(xi, n, u0, aeta0, peta1, peta0, pt1, pt0, tau, t_munu):
     t_munu[xi, 9] = 2 * ( - dot(Ey, Ez) - dot(By, Bz)) * tau
 
 
-@myjit
+@mynonparjit
 def dot(a0, a1):
     return su.tr(su.mul(a0, su.dagger(a1))).real
 

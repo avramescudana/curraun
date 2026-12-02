@@ -1,4 +1,4 @@
-from curraun.numba_target import myjit, my_parallel_loop, use_cuda
+from curraun.numba_target import myjit, my_parallel_loop, use_cuda, use_mlx
 import curraun.su as su
 import numpy as np
 from numpy.fft import rfft2, irfft2
@@ -31,7 +31,40 @@ def set_seed(seed):
         random_np = np.random.RandomState(seed)
 
 
+def wilson_mlx(s, mu, m, uv, num_sheets, shape_func=None):
+    """Same as wilson(), but the Poisson solve (FFTs) and the Wilson line products run on the Apple GPU (float32).
+    The random color charges are drawn with numpy, so a given seed gives the same charges as on the CPU."""
+    import mlx.core as mx
+    import curraun.mlx_ops as ops
+    n = s.n
+    g = s.g
+
+    new_n = (n // 2 + 1) if n % 2 == 0 else (n + 1) // 2
+    kernel = np.zeros((n, new_n), dtype=su.GROUP_TYPE_REAL)
+    my_parallel_loop(wilson_compute_poisson_kernel, n, m, n, new_n, uv, kernel)
+    d_kernel = mx.array(kernel.astype(np.float32))
+
+    if shape_func is not None:
+        shape_mask = np.zeros((n, n), dtype=su.GROUP_TYPE_REAL)
+        for ix in range(n):
+            for iy in range(n):
+                shape_mask[ix, iy] = shape_func(ix - n // 2, iy - n // 2)
+
+    w = ops.unit((n, n))
+    for sheet in range(num_sheets):
+        field = random_np.normal(loc=0.0, scale=g ** 2 * mu / math.sqrt(num_sheets),
+                                 size=(n ** 2 * su.ALGEBRA_ELEMENTS))
+        field = field.reshape((n, n, su.ALGEBRA_ELEMENTS))
+        if shape_func is not None:
+            field = field * shape_mask[:, :, None]
+        w = ops.wilson_sheet(mx.array(field.astype(np.float32)), d_kernel, n, w)
+
+    return ops.from_mx(w, (n ** 2, su.GROUP_ELEMENTS)).astype(su.GROUP_TYPE)
+
+
 def wilson(s, mu, m, uv, num_sheets, shape_func=None):
+    if use_mlx:
+        return wilson_mlx(s, mu, m, uv, num_sheets, shape_func)
     n = s.n
     g = s.g
 

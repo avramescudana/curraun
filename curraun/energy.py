@@ -1,4 +1,4 @@
-from curraun.numba_target import myjit, prange, my_parallel_loop, use_cuda
+from curraun.numba_target import myjit, prange, my_parallel_loop, use_cuda, use_mlx
 import numpy as np
 import curraun.lattice as l
 import curraun.su as su
@@ -60,6 +60,13 @@ class Energy():
         self.d_BT.copy_to_host(self.BT)
 
     def compute(self):
+        if use_mlx:
+            # fused GPU kernel; only the means are available (the per-site arrays EL, BL, ET, BT stay unused)
+            from curraun.core import get_mlx
+            self.EL_mean, self.BL_mean, self.ET_mean, self.BT_mean = get_mlx(self.s).energy()
+            self._compute_densities()
+            return
+
         # compute contributions in 2d
         u0 = self.s.d_u0
         u1 = self.s.d_u1
@@ -90,6 +97,9 @@ class Energy():
         self.ET_mean = np.mean(ET) / self.s.g ** 2
         self.BT_mean = np.mean(BT) / self.s.g ** 2
 
+        self._compute_densities()
+
+    def _compute_densities(self):
         # compute density and pressures
         self.energy_density = (self.EL_mean + self.BL_mean + self.ET_mean + self.BT_mean) / self.s.t
         self.pL = (self.ET_mean + self.BT_mean - (self.EL_mean + self.BL_mean)) / self.s.t

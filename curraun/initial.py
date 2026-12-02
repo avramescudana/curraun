@@ -1,4 +1,4 @@
-from curraun.numba_target import myjit, my_parallel_loop, use_cuda
+from curraun.numba_target import myjit, my_parallel_loop, use_cuda, use_mlx
 import numpy as np
 import curraun.lattice as l
 import curraun.su as su
@@ -11,7 +11,23 @@ DEBUG = False
 import os
 su_group = os.environ.get('GAUGE_GROUP')
 
+def init_mlx(s, w1, w2):
+    """Same as init(), computed on the Apple GPU (float32); the result is written into the CPU arrays of `s`."""
+    import mlx.core as mx
+    import curraun.mlx_ops as ops
+    n = s.n
+
+    w1, w2 = ops.to_mx(w1, n), ops.to_mx(w2, n)
+    u0, u1, pt1, aeta1, peta1 = ops.initial(w1, w2, None, ops.to_mx(s.pt1, n), ops.to_mx(s.aeta0, n), None, n, s.dt)
+    for name, a in [('u0', u0), ('u1', u1), ('pt1', pt1), ('pt0', pt1), ('aeta1', aeta1),
+                    ('peta1', peta1), ('peta0', peta1)]:
+        getattr(s, name)[...] = ops.from_mx(a, getattr(s, name).shape)
+    s.mlx = None  # the GPU copy is created from these fields at the first time step
+
+
 def init(s, w1, w2):
+    if use_mlx:
+        return init_mlx(s, w1, w2)
     u0 = s.u0
     u1 = s.u1
     pt1 = s.pt1
